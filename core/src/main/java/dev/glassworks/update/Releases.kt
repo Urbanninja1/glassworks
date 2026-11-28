@@ -130,7 +130,9 @@ class ReleasePick(val offer: UpdateOffer?, val problem: String?)
  */
 object Releases {
     /** owner/repo of the official releases. Renamed on 2026-11-13; the old name must never be reused (docs/releasing.md "The repo name"). */
-    const val REPO = "GlassworksHQ/glassworks"
+    // FORK: this build updates itself from the fork's own releases (signed with the fork's key), not upstream's.
+    // Upstream's value is "GlassworksHQ/glassworks"; an upstream release can't install over this build anyway.
+    const val REPO = "Urbanninja1/glassworks"
     /**
      * Recent releases, newest first: GitHub's largest page. It leaves room for the other lines' (the S1 app, the
      * generic app and its legacy build) and the libraries' releases; an app whose newest release is older than

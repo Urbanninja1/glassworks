@@ -240,7 +240,7 @@ open class AppManage(
                     "Android" to Build.VERSION.RELEASE,
                     "Engine" to runtime.engine.name.ifEmpty { "Unknown" },
                     "License" to own.licence,
-                    "Source" to "github.com/GlassworksHQ/glassworks",
+                    "Source" to "github.com/Urbanninja1/glassworks (fork of GlassworksHQ/glassworks)",
                 ),
                 legacy = runtime.engine.lockedDown,
             )

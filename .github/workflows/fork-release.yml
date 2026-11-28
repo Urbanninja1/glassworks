@@ -1,0 +1,95 @@
+# Fork only, not for upstream. Publishes a release of the legacy app (Android 6-7, the lululemon Mirror) that a
+# Mirror running this fork's build installs by itself: the app reads this repo's releases (Releases.REPO) and
+# takes tag generic-android-legacy-v<version> with glassworks-generic-android-legacy-arm64-v8a-<version>.apk
+# and its .sha256, signed with this fork's key (secrets FORK_KEYSTORE_B64 and FORK_KEYSTORE_PASSWORD).
+#
+#   git tag stargate-release/0.9.3 && git push fork stargate-release/0.9.3
+#
+# The version must be higher than the one on the Mirror (versionCode = major*10000 + minor*100 + patch).
+name: Fork release
+
+on:
+  push:
+    tags: ['stargate-release/*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Version
+        run: |
+          v="${GITHUB_REF_NAME#stargate-release/}"
+          [[ "$v" =~ ^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]] || { echo "::error::'$v' is not MAJOR.MINOR.PATCH"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: platform-tools
+
+      - name: Android SDK platform
+        run: sdkmanager --install "platforms;android-37.2"
+
+      - name: Bluetooth proxy unit tests
+        run: ./gradlew --no-daemon :bluetooth-proxy:test
+
+      - name: Keystore
+        env:
+          FORK_KEYSTORE_B64: ${{ secrets.FORK_KEYSTORE_B64 }}
+        run: |
+          [ -n "$FORK_KEYSTORE_B64" ] || { echo "::error::secret FORK_KEYSTORE_B64 is not set"; exit 1; }
+          umask 077
+          printf '%s' "$FORK_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/fork.p12"
+          echo "GENERIC_KEYSTORE_FILE=$RUNNER_TEMP/fork.p12" >> "$GITHUB_ENV"
+
+      - name: Build the legacy APK (arm64-v8a, the Mirror's ABI)
+        env:
+          GENERIC_REQUIRE_RELEASE_SIGNING: 'true'
+          GENERIC_KEYSTORE_PASSWORD: ${{ secrets.FORK_KEYSTORE_PASSWORD }}
+          GENERIC_KEY_ALIAS: glassworks-fork
+          GENERIC_KEY_PASSWORD: ${{ secrets.FORK_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p dist
+          ./gradlew --no-daemon :generic-android:assembleLegacy -Ps1Abi=arm64-v8a -PlegacyAbi=arm64-v8a -PgenericVersion="$VERSION"
+          cp frames/generic-android/android/build/outputs/apk/legacy/generic-android-legacy.apk \
+            "dist/glassworks-generic-android-legacy-arm64-v8a-$VERSION.apk"
+
+      - name: Remove the keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fork.p12"
+
+      - name: Verify and checksum
+        run: |
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner"
+          cd dist
+          apk="glassworks-generic-android-legacy-arm64-v8a-$VERSION.apk"
+          "$apksigner" verify --print-certs "$apk" | head -n 4
+          sha256sum "$apk" > "$apk.sha256" && cat "$apk.sha256"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="generic-android-legacy-v$VERSION"
+          printf '%s\n\n%s\n' "**Fork build $VERSION for the lululemon Mirror ($SHORT_SHA).**" \
+            "Upstream Glassworks plus this fork's changes (see the stargate branch). Signed with the fork's key: installs only over a Mirror already running a fork build." > notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Glassworks legacy build $VERSION (fork)" --notes-file notes.md dist/*
