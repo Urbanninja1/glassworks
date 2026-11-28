@@ -1,0 +1,87 @@
+# Fork only, not for upstream: builds the legacy app (Android 6-7, the lululemon Mirror) from this branch,
+# runs the Bluetooth proxy library's unit tests, and signs the APK with this fork's own key
+# (secrets FORK_KEYSTORE_B64 and FORK_KEYSTORE_PASSWORD). A build signed with this key does not update a
+# panel running an upstream release in place: Android refuses an update signed with a different key.
+name: Fork legacy build
+
+on:
+  push:
+    branches: ['fork-build/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-legacy-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: platform-tools
+
+      - name: Android SDK platform
+        run: sdkmanager --install "platforms;android-37.2"
+
+      - name: Bluetooth proxy unit tests
+        run: ./gradlew --no-daemon :bluetooth-proxy:test
+
+      - name: Keystore
+        env:
+          FORK_KEYSTORE_B64: ${{ secrets.FORK_KEYSTORE_B64 }}
+        run: |
+          [ -n "$FORK_KEYSTORE_B64" ] || { echo "::error::secret FORK_KEYSTORE_B64 is not set"; exit 1; }
+          umask 077
+          printf '%s' "$FORK_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/fork.p12"
+          echo "GENERIC_KEYSTORE_FILE=$RUNNER_TEMP/fork.p12" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Build the legacy APK (arm64-v8a, the Mirror's ABI)
+        env:
+          GENERIC_REQUIRE_RELEASE_SIGNING: 'true'
+          GENERIC_KEYSTORE_PASSWORD: ${{ secrets.FORK_KEYSTORE_PASSWORD }}
+          GENERIC_KEY_ALIAS: glassworks-fork
+          GENERIC_KEY_PASSWORD: ${{ secrets.FORK_KEYSTORE_PASSWORD }}
+          LEGACY_VERSION: '0.9.1'
+        run: |
+          mkdir -p fork-dist
+          ./gradlew --no-daemon :generic-android:assembleLegacy -Ps1Abi=arm64-v8a -PlegacyAbi=arm64-v8a \
+            -PgenericVersion="$LEGACY_VERSION" -Ps1TestBuild="$SHORT_SHA"
+          cp frames/generic-android/android/build/outputs/apk/legacy/generic-android-legacy.apk \
+            "fork-dist/glassworks-generic-legacy-fork-$LEGACY_VERSION-arm64-v8a-$SHORT_SHA.apk"
+
+      - name: Remove the keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fork.p12"
+
+      - name: Verify and checksum
+        run: |
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner"
+          cd fork-dist
+          for apk in *.apk; do
+            "$apksigner" verify --print-certs "$apk" | head -n 4
+            sha256sum "$apk" | tee -a SHA256SUMS
+            echo "- \`$apk\` ($(stat -c %s "$apk") bytes)" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: glassworks-legacy-fork-${{ env.SHORT_SHA }}
+          path: fork-dist/
+          retention-days: 30
+          if-no-files-found: error
